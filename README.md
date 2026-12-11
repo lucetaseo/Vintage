@@ -137,6 +137,13 @@ npx serve public
 
 ---
 
+## Supabase 무료 플랜 자동 정지 방지
+- 무료 플랜은 약 1주일 동안 사용이 없으면 프로젝트가 일시정지됩니다.
+- `worker.js`가 **매일 한국시간 12:17**에 Supabase로 가벼운 조회 요청을 보내서 정지를 막습니다. 설정은 `wrangler.jsonc`의 `triggers.crons`에 있습니다.
+- 이미 정지된 프로젝트는 이 요청으로 깨어나지 않습니다. Supabase 대시보드에서 **Restore project**로 먼저 켜야 합니다.
+- 실행 기록은 Cloudflare → Workers & Pages → vintage → **Logs**(또는 Observability)에서 `[keep-alive]`로 확인할 수 있습니다.
+- Pro 플랜으로 바꾸면 자동 정지가 없으니 이 기능이 필요 없습니다.
+
 ## 사진 용량 / 비용 참고
 - 사진은 업로드 전에 휴대폰에서 자동으로 압축됩니다. **원본 ≈ 150~250KB (1280px)**, **썸네일 ≈ 20~40KB (480px)** 입니다.
 - 목록 화면은 썸네일만 불러오므로 데이터 사용량(egress)이 적습니다.
