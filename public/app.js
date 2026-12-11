@@ -81,11 +81,23 @@
   const licenseBlocked = () => state.license?.state === 'expired' && !isSuper();
   const normCode = (s) => String(s || '').toUpperCase().replace(/\s+/g, '');
 
+  const NET_ERR = /Failed to fetch|NetworkError|Load failed|fetch failed|Network request failed|ERR_NETWORK|ERR_INTERNET_DISCONNECTED/i;
+  const isNetErr = (e) => NET_ERR.test(String(e?.message || e || ''));
+
+  // 화면 자동 새로고침 중 생긴 '잠깐 끊김'은 경고 없이 조용히 다시 시도, 직접 누른 동작의 오류만 알림
+  function loadError(e) {
+    if (state.silent && (isNetErr(e) || !navigator.onLine)) {
+      state.refreshFailed = true;
+      return;
+    }
+    toast(errText(e), 'error');
+  }
+
   function errText(error) {
     const m = String(error?.message || error || '오류가 발생했습니다');
     if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 올바르지 않습니다';
     if (/banned/i.test(m)) return '비활성화된 계정입니다. 관리자에게 문의하세요';
-    if (/Failed to fetch|NetworkError/i.test(m)) return '인터넷 연결을 확인하세요';
+    if (NET_ERR.test(m)) return '인터넷 연결을 확인하세요';
     if (/JWT expired/i.test(m)) return '로그인이 만료되었습니다. 다시 로그인하세요';
     return m;
   }
@@ -235,9 +247,14 @@
 
   // ---------------- 실시간 ----------------
   let refreshTimer = null;
-  function scheduleRefresh() {
+  let refreshRetry = 0;
+  const RETRY_DELAYS = [3000, 10000, 30000];
+  function scheduleRefresh(delay = 400, isRetry = false) {
     clearTimeout(refreshTimer);
+    if (!isRetry) refreshRetry = 0;
     refreshTimer = setTimeout(async () => {
+      state.silent = true;
+      state.refreshFailed = false;
       try {
         if (!state.me || state.view === 'expired' || state.view === 'login' || state.view === 'setup') return;
         await loadLicense();
@@ -255,8 +272,14 @@
         }
       } catch (e) {
         console.warn(e);
+        state.refreshFailed = true;
+      } finally {
+        state.silent = false;
       }
-    }, 400);
+      if (state.refreshFailed && refreshRetry < RETRY_DELAYS.length) {
+        scheduleRefresh(RETRY_DELAYS[refreshRetry++], true);
+      }
+    }, delay);
   }
 
   async function onEvent(payload) {
@@ -316,10 +339,12 @@
       dot.title = state.live ? '실시간 연결됨' : '연결 끊김 - 재연결 중';
     }
   }
-  setInterval(() => state.me && scheduleRefresh(), 30 * 60 * 1000);
+  setInterval(() => state.me && document.visibilityState === 'visible' && scheduleRefresh(), 30 * 60 * 1000);
+  // 잠자기에서 깨어나면 인터넷이 다시 붙을 시간을 조금 줌
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.me) scheduleRefresh();
+    if (document.visibilityState === 'visible' && state.me) scheduleRefresh(1200);
   });
+  window.addEventListener('online', () => state.me && scheduleRefresh(800));
 
   // ---------------- PWA 설치 ----------------
   let installPrompt = null;
@@ -637,7 +662,7 @@
     const exactQ = f.q ? sb.from('products').select('*').eq('code', normCode(f.q)).maybeSingle() : null;
     const [{ data, error }, exact] = await Promise.all([qb, exactQ]);
     if (seq !== listSeq || state.view !== 'list') return;
-    if (error) return toast(errText(error), 'error');
+    if (error) return loadError(error);
 
     const rows = data || [];
     state.hasMore = rows.length > size;
@@ -688,7 +713,7 @@
       sb.from('product_events').select('*').eq('product_id', id).order('created_at').order('id'),
     ]);
     if (state.view !== 'detail' || state.detailId !== id) return;
-    if (error) return toast(errText(error), 'error');
+    if (error) return loadError(error);
     if (!p) return shell('list', `<div class="empty">상품을 찾을 수 없습니다 (삭제되었을 수 있음)<br><br><a href="#/">목록으로</a></div>`);
     if ((events || []).some((e) => e.user_id && !state.people[e.user_id])) await loadPeople();
 
@@ -2947,7 +2972,7 @@
     try {
       rows = await fetchSales(today, today, sellStoreId());
     } catch (e) {
-      return toast(errText(e), 'error');
+      return loadError(e);
     }
     if (state.view !== 'sell') return;
     $('#todayTotals').innerHTML = totalsHtml(salesTotals(rows));
@@ -2982,7 +3007,10 @@
     }
     const { data, error } = await sb.rpc('cash_status', { p_store_id: storeId });
     if (state.view !== 'sell') return;
-    if (error) return (box.innerHTML = `<span class="hint">시재 정보를 불러올 수 없습니다</span>`);
+    if (error) {
+      if (state.silent && (isNetErr(error) || !navigator.onLine)) return (state.refreshFailed = true); // 잠깐 끊김: 기존 표시 유지
+      return (box.innerHTML = `<span class="hint">시재 정보를 불러올 수 없습니다</span>`);
+    }
     cashState = data;
     box.innerHTML = data?.open
       ? `<div class="cash-chip open"><span>🟢 영업 중 · 예상 현금 <b>${won(data.expected)}</b></span>
@@ -3234,7 +3262,7 @@
       const { data } = await cq;
       sessions = data || [];
     } catch (e) {
-      return toast(errText(e), 'error');
+      return loadError(e);
     }
     if (state.view !== 'settle') return;
     settle.rows = rows;
