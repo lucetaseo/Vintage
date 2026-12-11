@@ -40,6 +40,8 @@ create table if not exists public.products (
   sold_price    integer
 );
 create unique index if not exists products_code_upper_key on public.products (upper(code));
+create index if not exists products_code_idx on public.products (code);
+create index if not exists products_sold_store_idx2 on public.products (sold_store_id, sold_at) where status = 'sold';
 create index if not exists products_store_status_idx on public.products (store_id, status);
 create index if not exists products_created_idx on public.products (created_at desc);
 create index if not exists products_sold_idx on public.products (sold_at desc);
@@ -337,22 +339,22 @@ drop policy if exists "settings read"     on public.app_settings;
 drop policy if exists "products read" on public.products;
 drop policy if exists "events read"   on public.product_events;
 
-create policy "stores read"   on public.stores         for select to authenticated using (public.is_active());
-create policy "stores admin"  on public.stores         for all    to authenticated using (public.is_admin()) with check (public.is_admin());
-create policy "profiles read" on public.profiles       for select to authenticated using (public.is_active());
-create policy "profiles read own" on public.profiles   for select to authenticated using (id = auth.uid());
-create policy "products read" on public.products       for select to authenticated using (public.is_active());
-create policy "events read"   on public.product_events for select to authenticated using (public.is_active());
-create policy "license events super" on public.license_events for select to authenticated using (public.is_super());
-create policy "sales read"         on public.sales         for select to authenticated using (public.is_active());
-create policy "sale items read"    on public.sale_items    for select to authenticated using (public.is_active());
-create policy "cash sessions read" on public.cash_sessions for select to authenticated using (public.is_active());
-create policy "cash moves read"    on public.cash_moves    for select to authenticated using (public.is_active());
-create policy "members read"       on public.members       for select to authenticated using (public.is_active());
-create policy "coupons read"       on public.coupons       for select to authenticated using (public.is_active());
-create policy "point ledger read"  on public.point_ledger  for select to authenticated using (public.is_active());
-create policy "member coupons read" on public.member_coupons for select to authenticated using (public.is_active());
-create policy "settings read"      on public.app_settings  for select to authenticated using (public.is_active());
+create policy "stores read"   on public.stores         for select to authenticated using ((select public.is_active()));
+create policy "stores admin"  on public.stores         for all    to authenticated using ((select public.is_admin())) with check ((select public.is_admin()));
+create policy "profiles read" on public.profiles       for select to authenticated using ((select public.is_active()));
+create policy "profiles read own" on public.profiles   for select to authenticated using (id = (select auth.uid()));
+create policy "products read" on public.products       for select to authenticated using ((select public.is_active()));
+create policy "events read"   on public.product_events for select to authenticated using ((select public.is_active()));
+create policy "license events super" on public.license_events for select to authenticated using ((select public.is_super()));
+create policy "sales read"         on public.sales         for select to authenticated using ((select public.is_active()));
+create policy "sale items read"    on public.sale_items    for select to authenticated using ((select public.is_active()));
+create policy "cash sessions read" on public.cash_sessions for select to authenticated using ((select public.is_active()));
+create policy "cash moves read"    on public.cash_moves    for select to authenticated using ((select public.is_active()));
+create policy "members read"       on public.members       for select to authenticated using ((select public.is_active()));
+create policy "coupons read"       on public.coupons       for select to authenticated using ((select public.is_active()));
+create policy "point ledger read"  on public.point_ledger  for select to authenticated using ((select public.is_active()));
+create policy "member coupons read" on public.member_coupons for select to authenticated using ((select public.is_active()));
+create policy "settings read"      on public.app_settings  for select to authenticated using ((select public.is_active()));
 -- 매장 영수증 정보(상호 등)는 관리자가 stores 테이블에서 직접 수정 ("stores admin" 정책)
 -- profiles 생성/수정은 관리자 전용 Edge Function(admin-users)이 service_role 로 처리합니다.
 
@@ -385,10 +387,14 @@ begin
       case when v_dup.status = 'sold' then '판매완료' else '판매중' end;
   end if;
 
-  insert into products (code, name, price, memo, photo_path, thumb_path, store_id, created_by)
-  values (v_code, trim(coalesce(p_name, '')), p_price, trim(coalesce(p_memo, '')),
-          nullif(p_photo_path, ''), coalesce(nullif(p_thumb_path, ''), nullif(p_photo_path, '')), v_store, v_me.id)
-  returning id into v_id;
+  begin
+    insert into products (code, name, price, memo, photo_path, thumb_path, store_id, created_by)
+    values (v_code, trim(coalesce(p_name, '')), p_price, trim(coalesce(p_memo, '')),
+            nullif(p_photo_path, ''), coalesce(nullif(p_thumb_path, ''), nullif(p_photo_path, '')), v_store, v_me.id)
+    returning id into v_id;
+  exception when unique_violation then
+    raise exception '이미 등록된 상품코드입니다 (방금 다른 곳에서 같은 코드로 등록됨)';
+  end;
 
   insert into product_events (product_id, action, user_id, store_id) values (v_id, 'created', v_me.id, v_store);
   return v_id;
@@ -430,16 +436,20 @@ begin
     v_old := array_remove(array[v_p.photo_path, v_p.thumb_path], null);
   end if;
 
-  update products set
-    code = v_code,
-    name = trim(coalesce(p_name, '')),
-    price = p_price,
-    memo = trim(coalesce(p_memo, '')),
-    store_id = v_store,
-    photo_path = coalesce(nullif(p_photo_path, ''), photo_path),
-    thumb_path = case when coalesce(p_photo_path, '') <> '' then coalesce(p_thumb_path, p_photo_path) else thumb_path end,
-    updated_at = now()
-  where id = p_id;
+  begin
+    update products set
+      code = v_code,
+      name = trim(coalesce(p_name, '')),
+      price = p_price,
+      memo = trim(coalesce(p_memo, '')),
+      store_id = v_store,
+      photo_path = coalesce(nullif(p_photo_path, ''), photo_path),
+      thumb_path = case when coalesce(p_photo_path, '') <> '' then coalesce(p_thumb_path, p_photo_path) else thumb_path end,
+      updated_at = now()
+    where id = p_id;
+  exception when unique_violation then
+    raise exception '이미 등록된 상품코드입니다';
+  end;
 
   if v_store <> v_p.store_id then
     select name into v_from from stores where id = v_p.store_id;
@@ -762,6 +772,7 @@ begin
   if exists (select 1 from members where phone = v_phone and id is distinct from p_id) then
     raise exception '이미 등록된 전화번호입니다';
   end if;
+  begin
   if p_id is null then
     insert into members (name, phone, memo, created_by, marketing_agreed, marketing_agreed_at)
     values (trim(coalesce(p_name, '')), v_phone, trim(coalesce(p_memo, '')), v_me.id,
@@ -780,6 +791,9 @@ begin
     returning id into v_id;
     if v_id is null then raise exception '회원을 찾을 수 없습니다'; end if;
   end if;
+  exception when unique_violation then
+    raise exception '이미 등록된 전화번호입니다';
+  end;
   return v_id;
 end $$;
 
@@ -1078,9 +1092,14 @@ begin
   if exists (select 1 from cash_sessions where store_id = v_store and status = 'open') then
     raise exception '이미 영업이 시작되었습니다. 먼저 마감하세요';
   end if;
-  insert into cash_sessions (store_id, opened_by, opening_cash, memo)
-  values (v_store, v_me.id, coalesce(p_opening, 0), trim(coalesce(p_memo, '')))
-  returning id into v_id;
+  begin
+    insert into cash_sessions (store_id, opened_by, opening_cash, memo)
+    values (v_store, v_me.id, coalesce(p_opening, 0), trim(coalesce(p_memo, '')))
+    returning id into v_id;
+  exception when unique_violation then
+    -- 같은 순간 다른 계산대에서 먼저 영업을 시작한 경우
+    raise exception '이미 영업이 시작되었습니다. 먼저 마감하세요';
+  end;
   return v_id;
 end $$;
 
@@ -1346,13 +1365,13 @@ drop policy if exists "photos read" on storage.objects;
 drop policy if exists "photos upload" on storage.objects;
 drop policy if exists "photos delete orphan" on storage.objects;
 create policy "photos read" on storage.objects for select to authenticated
-  using (bucket_id = 'photos' and public.is_active());
+  using (bucket_id = 'photos' and (select public.is_active()));
 create policy "photos upload" on storage.objects for insert to authenticated
-  with check (bucket_id = 'photos' and public.is_active());
+  with check (bucket_id = 'photos' and (select public.is_active()));
 -- 어떤 상품에도 연결되지 않은 사진만 지울 수 있음 (수정/삭제 후 정리용)
 create policy "photos delete orphan" on storage.objects for delete to authenticated
   using (
-    bucket_id = 'photos' and public.is_active()
+    bucket_id = 'photos' and (select public.is_active())
     and not exists (
       select 1 from public.products p
       where p.photo_path = storage.objects.name or p.thumb_path = storage.objects.name
